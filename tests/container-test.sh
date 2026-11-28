@@ -6,6 +6,7 @@
 set -euo pipefail
 src=$(cd "$(dirname "$0")/.." && pwd)
 
+# shellcheck disable=SC1091
 . /etc/os-release
 echo "::group::prepare $PRETTY_NAME"
 case " $ID ${ID_LIKE:-} " in
