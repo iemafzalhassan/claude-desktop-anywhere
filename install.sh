@@ -147,7 +147,15 @@ case "$PIN_VERSION" in ''|[0-9]*) ;; *) die "invalid --version: $PIN_VERSION" ;;
 case "$PIN_VERSION" in *[!0-9.]*) die "invalid --version: $PIN_VERSION" ;; esac
 
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/$TOOL.XXXXXX")
-trap 'rm -rf "$WORK"' EXIT
+BUILD_USER=""
+remove_build_user() {
+  if [ -n "$BUILD_USER" ]; then
+    pkill -KILL -u "$BUILD_USER" 2>/dev/null || true
+    userdel "$BUILD_USER" 2>/dev/null || true
+    BUILD_USER=""
+  fi
+}
+trap 'remove_build_user; rm -rf "$WORK"' EXIT
 
 # ----------------------------------------------------------------------------
 # generic helpers
@@ -399,27 +407,27 @@ CORE_PKGS="" VM_PKGS="" EXTRA_PKGS="" TOOL_PKGS=""
 deps_for_family() {
   case "$FAMILY" in
     arch)
-      TOOL_PKGS="gnupg xz gawk"
+      TOOL_PKGS="gnupg xz gawk tar"
       CORE_PKGS="gtk3 nss alsa-lib libnotify libsecret libxtst libdrm mesa libxcb at-spi2-core libcups util-linux-libs xdg-utils xdg-desktop-portal"
       EXTRA_PKGS="bubblewrap socat"
       if [ "$DEB_ARCH" = amd64 ]; then VM_PKGS="qemu-system-x86 edk2-ovmf virtiofsd"; else VM_PKGS="qemu-system-aarch64 edk2-aarch64 virtiofsd"; fi ;;
     fedora)
-      TOOL_PKGS="gnupg2 xz gawk"
+      TOOL_PKGS="gnupg2 xz gawk tar"
       CORE_PKGS="gtk3 nss alsa-lib libnotify libsecret libXtst libdrm mesa-libgbm libxcb at-spi2-core cups-libs libuuid xdg-utils xdg-desktop-portal"
       EXTRA_PKGS="bubblewrap socat"
       if [ "$DEB_ARCH" = amd64 ]; then VM_PKGS="qemu-system-x86-core edk2-ovmf virtiofsd"; else VM_PKGS="qemu-system-aarch64-core edk2-aarch64 virtiofsd"; fi ;;
     suse)
-      TOOL_PKGS="gpg2 xz gawk"
+      TOOL_PKGS="gpg2 xz gawk tar"
       CORE_PKGS="libgtk-3-0 mozilla-nss libasound2 libnotify4 libsecret-1-0 libXtst6 libdrm2 libgbm1 libxcb1 libatspi0 libcups2 libuuid1 xdg-utils xdg-desktop-portal"
       EXTRA_PKGS="bubblewrap socat"
       if [ "$DEB_ARCH" = amd64 ]; then VM_PKGS="qemu-x86 qemu-ovmf-x86_64 virtiofsd"; else VM_PKGS="qemu-arm qemu-uefi-aarch64 virtiofsd"; fi ;;
     void)
-      TOOL_PKGS="gnupg xz gawk"
+      TOOL_PKGS="gnupg xz gawk tar"
       CORE_PKGS="gtk+3 nss alsa-lib libnotify libsecret libXtst libdrm libgbm libxcb at-spi2-core libcups libuuid xdg-utils xdg-desktop-portal"
       EXTRA_PKGS="bubblewrap socat"
       VM_PKGS="qemu edk2-ovmf virtiofsd" ;;
     debian)
-      TOOL_PKGS="gpg xz-utils"
+      TOOL_PKGS="gpg xz-utils tar"
       EXTRA_PKGS="bubblewrap socat"
       if [ "$DEB_ARCH" = amd64 ]; then VM_PKGS="qemu-system-x86 ovmf virtiofsd"; else VM_PKGS="qemu-system-arm qemu-efi-aarch64 virtiofsd"; fi ;;
   esac
@@ -469,13 +477,14 @@ ensure_tools() {
   have gpg || missing="$missing gpg"
   have xz || missing="$missing xz"
   have awk || missing="$missing awk"
+  have tar || missing="$missing tar"
   [ -z "$missing" ] && return 0
   if [ "$DEPS" = 1 ] && [ "$IMMUTABLE" = 0 ] && [ -n "$TOOL_PKGS" ] && [ "$USER_MODE" = 0 ]; then
     say "Installing installer prerequisites:$missing"
     # shellcheck disable=SC2086
     pkg_install $TOOL_PKGS
   fi
-  for p in gpg xz awk; do need "$p"; done
+  for p in gpg xz awk tar; do need "$p"; done
 }
 
 check_libs() {  # check_libs /path/to/claude-desktop
@@ -745,18 +754,33 @@ install_pacman_build() {
   emit_pkgbuild "$bdir" "$ver"
   cp "$DEB" "$bdir/"   # same name as the PKGBUILD source: makepkg re-verifies and reuses it
   say "Building a native pacman package"
-  if [ "$(id -u)" -eq 0 ]; then  # makepkg refuses to run as root
-    chmod 755 "$WORK"; chown -R nobody "$bdir"
-    (cd "$bdir" && runuser -u nobody -- env HOME="$bdir" PKGDEST="$bdir" SRCDEST="$bdir" BUILDDIR="$bdir/build" \
+  local out="$WORK/out"
+  mkdir -m 700 "$out"
+  if [ "$(id -u)" -eq 0 ]; then
+    # makepkg refuses to run as root. Build as a transient single-use account that
+    # nothing else runs as (never the shared 'nobody'), kill anything it leaves
+    # behind, and install only from a root-owned 0700 copy, so no other principal
+    # can swap the package between the build and `pacman -U`.
+    need useradd; need runuser
+    BUILD_USER="cda-build-$$"
+    useradd --system --no-create-home --home-dir "$bdir" --shell /usr/bin/nologin "$BUILD_USER" \
+      || die "could not create a temporary build user"
+    chmod 711 "$WORK"
+    chown -R "$BUILD_USER" "$bdir"
+    (cd "$bdir" && runuser -u "$BUILD_USER" -- env HOME="$bdir" PKGDEST="$bdir" SRCDEST="$bdir" BUILDDIR="$bdir/build" \
       makepkg -f --nodeps --noconfirm >&2)
+    pkill -KILL -u "$BUILD_USER" 2>/dev/null || true
   else
     (cd "$bdir" && PKGDEST="$bdir" SRCDEST="$bdir" BUILDDIR="$bdir/build" makepkg -f --nodeps --noconfirm >&2)
   fi
   pkg=""
   for f in "$bdir"/claude-desktop-"$ver"-*.pkg.tar*; do
-    case "$f" in *.sig) ;; *) [ -f "$f" ] && pkg=$f ;; esac
+    case "$f" in *.sig) ;; *) if [ -f "$f" ] && [ ! -L "$f" ]; then pkg=$f; fi ;; esac
   done
   [ -n "$pkg" ] || die "makepkg did not produce a package"
+  cp "$pkg" "$out/"
+  pkg="$out/${pkg##*/}"
+  remove_build_user
   as_root pacman -U --noconfirm "$pkg" >&2
   write_state pacman-build "$ver"
   check_libs /usr/lib/claude-desktop/claude-desktop || true

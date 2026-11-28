@@ -43,6 +43,7 @@ for d in /usr/share/mime/packages /usr/local/share/mime/packages; do
 done
 [ -n "$mime" ] || { echo "FAIL: MIME types not registered"; exit 1; }
 echo "desktop: $desktop"
+if getent passwd | grep -q '^cda-build-'; then echo "FAIL: temporary build user was not removed"; exit 1; fi
 claude-desktop-anywhere status
 echo "PASS install"
 
