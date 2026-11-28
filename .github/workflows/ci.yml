@@ -3,13 +3,20 @@ name: CI
 on:
   push:
     branches: [main]
+    paths-ignore: ["**.md", "docs/**", "LICENSE", "packaging/**"]
   pull_request:
+    paths-ignore: ["**.md", "docs/**", "LICENSE", "packaging/**"]
   workflow_dispatch:
   schedule:
-    - cron: "17 5 * * 1"   # weekly: catch upstream packaging changes early
+    - cron: "17 5 1 * *"   # monthly: catch upstream packaging changes
 
 permissions:
   contents: read
+
+# A newer push supersedes an older run instead of queueing behind it.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   lint:
@@ -34,6 +41,7 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
+      max-parallel: 4
       matrix:
         image:
           - ubuntu:24.04

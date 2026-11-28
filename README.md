@@ -57,7 +57,7 @@ Windows: `& ([scriptblock]::Create((irm https://raw.githubusercontent.com/iemafz
 | Platform | Method | Updates |
 |---|---|---|
 | Debian, Ubuntu, Mint, Pop!_OS, elementary, Zorin, Kali, ChromeOS Linux, WSL | Adds **Anthropic's official apt repository** and installs with `apt` | `apt upgrade` |
-| Arch, Manjaro, EndeavourOS, CachyOS, Garuda, Omarchy, Artix | Uses `claude-desktop` from your pacman repos if one has it; otherwise **builds a native pacman package** from the verified `.deb` | `pacman -Syu` / `claude-desktop-anywhere update` |
+| Arch, Manjaro, EndeavourOS, CachyOS, Garuda, Omarchy, Artix | Uses `claude-desktop` from your pacman repos if one has it; otherwise **builds a native pacman package** from the verified `.deb` | `claude-desktop-anywhere update` (runs your system upgrade only when a new version exists, through `omarchy update` on Omarchy) |
 | Fedora, RHEL, Rocky, Alma, CentOS Stream, Nobara | Installs dependencies with `dnf`, unpacks the app to `/opt/claude-desktop` | `claude-desktop-anywhere update` |
 | openSUSE Tumbleweed / Leap, SLE | `zypper` dependencies + `/opt/claude-desktop` | `claude-desktop-anywhere update` |
 | Void (glibc), Gentoo, Solus, others | Best-effort dependencies + `/opt/claude-desktop`, then a shared-library check | `claude-desktop-anywhere update` |
@@ -101,13 +101,20 @@ See **[docs/HOW-IT-WORKS.md](docs/HOW-IT-WORKS.md)** for the full analysis. In s
 
 ## Arch Linux PKGBUILD
 
-[`packaging/arch/PKGBUILD`](packaging/arch/PKGBUILD) is regenerated automatically every 6 hours from
-Anthropic's signed index (see `.github/workflows/pkgbuild.yml`), so you can also build it yourself:
+[`packaging/arch/PKGBUILD`](packaging/arch/PKGBUILD) is regenerated weekly from Anthropic's signed index
+(see `.github/workflows/pkgbuild.yml`), so you can also build it yourself:
 
 ```bash
 git clone https://github.com/iemafzalhassan/claude-desktop-anywhere
 cd claude-desktop-anywhere/packaging/arch && makepkg -si
 ```
+
+## Releases
+
+Each new Claude Desktop version found in Anthropic's signed index gets a
+[GitHub release](https://github.com/iemafzalhassan/claude-desktop-anywhere/releases), checked weekly.
+A release carries the installer scripts, the pinned `PKGBUILD`, `SHA256SUMS` and the official `.deb` hashes.
+The app itself is never attached: it is always downloaded from Anthropic and verified at install time.
 
 ## Uninstalling cleanly
 
@@ -118,7 +125,7 @@ plus any firmware links it created. Your account data stays in `~/.config/Claude
 ## Contributing
 
 Bug reports with `install.sh --dry-run` output and `/etc/os-release` are the most useful.
-CI installs and uninstalls the app in Ubuntu, Debian, Arch, Fedora, Rocky, openSUSE (x86_64 and arm64), macOS and Windows on every change.
+CI installs and uninstalls the app in Ubuntu, Debian, Arch, Fedora, Rocky, openSUSE (x86_64 and arm64), macOS and Windows on every code change, and monthly.
 
 ## License
 

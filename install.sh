@@ -24,7 +24,7 @@
 set -euo pipefail
 
 readonly TOOL=claude-desktop-anywhere
-readonly TOOL_VERSION=1.0.0
+readonly TOOL_VERSION=1.1.0
 readonly REPO_URL="https://github.com/iemafzalhassan/claude-desktop-anywhere"
 readonly RAW_URL="https://raw.githubusercontent.com/iemafzalhassan/claude-desktop-anywhere/main/install.sh"
 readonly APT_BASE="https://downloads.claude.ai/claude-desktop/apt/stable"
@@ -971,6 +971,9 @@ linux_status() {
   fi
 }
 
+# installed claude-desktop version without epoch or pkgrel ("1:6.2-3" -> "6.2")
+pacman_ver() { pacman -Q claude-desktop | awk '{v=$2; sub(/^[0-9]+:/, "", v); sub(/-[^-]*$/, "", v); print v}'; }
+
 linux_update() {
   detect_linux
   read_state || die "nothing to update: Claude Desktop was not installed by $TOOL (run: $TOOL install)"
@@ -981,9 +984,32 @@ linux_update() {
       as_root env DEBIAN_FRONTEND=noninteractive apt-get install -y --only-upgrade claude-desktop >&2
       write_state apt "$(dpkg-query -W -f='${Version}' claude-desktop)" ;;
     pacman-repo)
-      warn "Arch does not support partial upgrades; updating claude-desktop as part of a full system upgrade"
-      as_root pacman -Syu --noconfirm >&2
-      write_state pacman-repo "$(pacman -Q claude-desktop | awk '{print $2}')" ;;
+      # Only touch the system when Anthropic has actually shipped something newer:
+      # Arch can't upgrade one package alone, so an update here is a full -Syu.
+      local cur
+      cur=$(pacman_ver)
+      ensure_tools
+      select_release "$DEB_ARCH" ""
+      if [ "$(vercmp "$cur" "$VERSION")" -ge 0 ]; then
+        local now; now=$(pacman -Q claude-desktop | awk '{print $2}')
+        [ "$now" = "$ST_VERSION" ] || write_state pacman-repo "$now"
+        ok "already up to date ($cur)"; return 0
+      fi
+      say "Claude Desktop $VERSION is available (installed: $cur); it arrives through a full system upgrade"
+      if have omarchy-update; then
+        # Omarchy blocks direct `pacman -Syu` (omarchy-update-pacman-guard); its own
+        # entrypoint does snapshots, keyrings and migrations, so use it, never bypass it.
+        info "Omarchy manages system upgrades: running omarchy update"
+        omarchy-update || die "omarchy update failed; rerun it, then: $TOOL status"
+      else
+        as_root pacman -Syu --noconfirm >&2
+      fi
+      write_state pacman-repo "$(pacman -Q claude-desktop | awk '{print $2}')"
+      if [ "$(vercmp "$(pacman_ver)" "$VERSION")" -lt 0 ]; then
+        warn "your pacman repository still ships $(pacman_ver); Anthropic has released $VERSION"
+        info "it will arrive when the repository updates, or build it now: $TOOL install --method pacman-build"
+        return 0
+      fi ;;
     pacman-build|generic)
       ensure_tools
       select_release "$DEB_ARCH" ""

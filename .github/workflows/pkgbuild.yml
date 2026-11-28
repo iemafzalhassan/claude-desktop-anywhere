@@ -1,28 +1,81 @@
-name: Refresh Arch PKGBUILD
+name: Refresh Arch PKGBUILD and release
 
-# Regenerates packaging/arch/PKGBUILD from Anthropic's signed apt index, so the
-# checked-in PKGBUILD always pins the newest official release and its SHA-256.
+# Weekly: regenerate packaging/arch/PKGBUILD from Anthropic's signed apt index
+# and publish a GitHub release for every new Claude Desktop version.
+# One small job (~1 min), so it barely touches the account's runner capacity.
+#
+# Releases carry the installer, the pinned PKGBUILD and checksums only. The
+# Claude Desktop binaries are never uploaded: they're Anthropic's proprietary
+# software, and every install downloads and verifies them from downloads.claude.ai.
 on:
   schedule:
-    - cron: "41 */6 * * *"
+    - cron: "41 6 * * 1"   # Mondays 06:41 UTC
   workflow_dispatch:
 
 permissions:
   contents: write
 
+concurrency:
+  group: pkgbuild
+  cancel-in-progress: false
+
 jobs:
   refresh:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v4
+
       - name: Regenerate from the verified index
         run: bash install.sh emit-pkgbuild packaging/arch
+
       - name: Commit when the release changed
         run: |
-          if git diff --quiet -- packaging/arch; then echo "up to date"; exit 0; fi
+          if git diff --quiet -- packaging/arch; then echo "PKGBUILD up to date"; exit 0; fi
           ver=$(sed -n 's/^pkgver=//p' packaging/arch/PKGBUILD)
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add packaging/arch/PKGBUILD
           git commit -m "arch: claude-desktop $ver"
           git push
+
+      - name: Publish a release for this Claude Desktop version
+        run: |
+          ver=$(sed -n 's/^pkgver=//p' packaging/arch/PKGBUILD)
+          tag="claude-desktop-$ver"
+          if gh release view "$tag" >/dev/null 2>&1; then echo "release $tag exists"; exit 0; fi
+          tool=$(sed -n 's/^readonly TOOL_VERSION=//p' install.sh)
+          s64=$(sed -n "s/^sha256sums_x86_64=('\(.*\)')/\1/p" packaging/arch/PKGBUILD)
+          sa64=$(sed -n "s/^sha256sums_aarch64=('\(.*\)')/\1/p" packaging/arch/PKGBUILD)
+          mkdir -p dist
+          cp install.sh install.ps1 dist/
+          cp packaging/arch/PKGBUILD dist/PKGBUILD
+          (cd dist && sha256sum install.sh install.ps1 PKGBUILD > SHA256SUMS)
+          raw="https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/main"
+          cat > notes.md <<EOF
+          Claude Desktop **$ver** is in Anthropic's signed Linux index. Installer version $tool.
+
+          **Install or update**
+
+          \`\`\`bash
+          curl -fsSL $raw/install.sh | bash          # new install
+          claude-desktop-anywhere update             # already installed
+          \`\`\`
+          \`\`\`powershell
+          irm $raw/install.ps1 | iex
+          \`\`\`
+
+          **Official .deb hashes** (from the OpenPGP-signed index; the installer checks these)
+
+          | arch | sha256 |
+          |---|---|
+          | amd64 | \`$s64\` |
+          | arm64 | \`${sa64:-not published}\` |
+
+          Attached: the installer scripts and the pinned Arch \`PKGBUILD\`
+          (\`makepkg -si\`). Claude Desktop itself is not attached. It is
+          downloaded from \`downloads.claude.ai\` and verified at install time.
+          EOF
+          gh release create "$tag" dist/* --title "Claude Desktop $ver" --notes-file notes.md --target "$(git rev-parse HEAD)" --latest
