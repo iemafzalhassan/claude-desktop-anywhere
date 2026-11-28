@@ -1,0 +1,28 @@
+name: Refresh Arch PKGBUILD
+
+# Regenerates packaging/arch/PKGBUILD from Anthropic's signed apt index, so the
+# checked-in PKGBUILD always pins the newest official release and its SHA-256.
+on:
+  schedule:
+    - cron: "41 */6 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Regenerate from the verified index
+        run: bash install.sh emit-pkgbuild packaging/arch
+      - name: Commit when the release changed
+        run: |
+          if git diff --quiet -- packaging/arch; then echo "up to date"; exit 0; fi
+          ver=$(sed -n 's/^pkgver=//p' packaging/arch/PKGBUILD)
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add packaging/arch/PKGBUILD
+          git commit -m "arch: claude-desktop $ver"
+          git push

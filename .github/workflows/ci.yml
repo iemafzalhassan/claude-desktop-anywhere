@@ -1,0 +1,89 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+  schedule:
+    - cron: "17 5 * * 1"   # weekly: catch upstream packaging changes early
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: shellcheck
+        run: shellcheck install.sh tests/*.sh
+      - name: bash 3.2 syntax (macOS /bin/bash)
+        run: |
+          docker run --rm -v "$PWD":/src:ro bash:3.2 bash -n /src/install.sh
+      - name: PSScriptAnalyzer
+        shell: pwsh
+        run: |
+          Install-Module PSScriptAnalyzer -Force -Scope CurrentUser
+          $r = Invoke-ScriptAnalyzer -Path install.ps1 -Severity Error,Warning -ExcludeRule PSAvoidUsingWriteHost
+          $r | Format-Table -AutoSize
+          if ($r) { exit 1 }
+
+  linux:
+    needs: lint
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        image:
+          - ubuntu:24.04
+          - ubuntu:22.04
+          - debian:12
+          - archlinux:latest
+          - fedora:latest
+          - rockylinux:9
+          - opensuse/tumbleweed:latest
+          - opensuse/leap:15.6
+    steps:
+      - uses: actions/checkout@v4
+      - name: install + verify + uninstall in ${{ matrix.image }}
+        run: docker run --rm -v "$PWD":/src:ro "${{ matrix.image }}" bash /src/tests/container-test.sh
+
+  linux-arm64:
+    needs: lint
+    runs-on: ubuntu-24.04-arm
+    strategy:
+      fail-fast: false
+      matrix:
+        image: [ubuntu:24.04, fedora:latest]
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker run --rm -v "$PWD":/src:ro "${{ matrix.image }}" bash /src/tests/container-test.sh
+
+  macos:
+    needs: lint
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: direct install (signature + notarization checks)
+        run: |
+          bash install.sh install --method direct --user
+          test -d "$HOME/Applications/Claude.app"
+          bash install.sh status --user
+          bash install.sh uninstall --user --method direct
+          test ! -d "$HOME/Applications/Claude.app"
+
+  windows:
+    needs: lint
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: status + official MSIX signature check
+        shell: pwsh
+        run: |
+          ./install.ps1 -Action status
+          $f = Join-Path $env:RUNNER_TEMP claude.msix
+          Invoke-WebRequest https://claude.ai/api/desktop/win32/x64/msix/latest/redirect -OutFile $f -UseBasicParsing
+          $s = Get-AuthenticodeSignature $f
+          "$($s.Status)  $($s.SignerCertificate.Subject)"
+          if ($s.Status -ne 'Valid' -or $s.SignerCertificate.Subject -notmatch 'Anthropic') { exit 1 }
